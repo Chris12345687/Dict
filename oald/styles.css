@@ -104,6 +104,20 @@ header {
   background: var(--surface);
 }
 
+.suggestions li.suggestions-divider {
+  cursor: default;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 8px 12px 4px 12px;
+  background: transparent;
+}
+
+.suggestions li.suggestions-divider:active {
+  background: transparent;
+}
+
 main {
   flex: 1;
   overflow-y: auto;

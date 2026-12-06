@@ -131,9 +131,16 @@ function setStatus(msg) {
   els.synonymsBox.classList.add("hidden");
 }
 
+function stripStrayAssetTags(html) {
+  // The source MDX entries carry their own <link>/<script> tags pointing at
+  // oald10.css/oald10.js (the original app's own stylesheet/script, not
+  // ours), which just 404 harmlessly since we style entries ourselves.
+  return html.replace(/<link[^>]*>/gi, "").replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
+}
+
 function renderEntry(word, html) {
   els.status.classList.add("hidden");
-  els.entry.innerHTML = html;
+  els.entry.innerHTML = stripStrayAssetTags(html);
   wireInternalLinks();
   renderSynonymsFor(word);
   window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
@@ -221,16 +228,28 @@ async function updateSuggestions(query) {
   const q = query.trim().toLowerCase();
   if (!q) { hideSuggestions(); return; }
   const idx = await ensureWordIndex();
-  const matches = [];
+  // Two tiers: words starting with the term come first (the "main" matches),
+  // then words that merely contain the term elsewhere (e.g. searching "morph"
+  // surfaces "morph", "morpheme", "morphology" before "endomorph", "amorphous").
+  const startsWith = [];
+  const contains = [];
   for (const w of idx.words) {
-    if (w.toLowerCase().startsWith(q)) {
-      matches.push(w);
-      if (matches.length >= 30) break;
-    }
+    const lw = w.toLowerCase();
+    if (lw.startsWith(q)) startsWith.push(w);
+    else if (lw.includes(q)) contains.push(w);
   }
+  startsWith.sort((a, b) => a.localeCompare(b));
+  contains.sort((a, b) => a.localeCompare(b));
+  const matches = startsWith.concat(contains).slice(0, 40);
   if (!matches.length) { hideSuggestions(); return; }
   els.suggestions.innerHTML = "";
-  matches.forEach((w) => {
+  matches.forEach((w, i) => {
+    if (i === startsWith.length && startsWith.length > 0 && i < matches.length) {
+      const divider = document.createElement("li");
+      divider.textContent = "Also contains “" + q + "”";
+      divider.className = "suggestions-divider";
+      els.suggestions.appendChild(divider);
+    }
     const li = document.createElement("li");
     li.textContent = w;
     li.addEventListener("mousedown", (ev) => {
