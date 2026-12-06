@@ -1,0 +1,105 @@
+/* Minimal styling for Oxford Advanced Learner's Dictionary entry markup.
+   The original MDX package did not include a bundled .mdd (css/js/audio),
+   so this is a reasonable stand-in stylesheet, not the publisher's original. */
+
+.entry { font-size: 16px; }
+
+.entry .headword {
+  font-size: 26px;
+  font-weight: 700;
+  margin: 0 0 2px 0;
+  display: inline-block;
+}
+
+.entry .top-container { margin-bottom: 10px; }
+
+.entry .phonetics {
+  color: var(--muted, #6e6e73);
+  font-size: 15px;
+  margin-left: 8px;
+}
+
+.entry .phon { font-style: italic; }
+
+.entry .pos,
+.entry .pos-g {
+  font-style: italic;
+  color: var(--accent, #0066cc);
+  margin-right: 8px;
+}
+
+.entry ol.sense_single,
+.entry ol.sense_multiple {
+  list-style: none;
+  padding-left: 0;
+  margin: 14px 0;
+}
+
+.entry li.sense {
+  margin: 10px 0;
+  padding-left: 1.6em;
+  position: relative;
+}
+
+.entry li.sense::before {
+  content: counter(sense-counter) ".";
+  counter-increment: sense-counter;
+  position: absolute;
+  left: 0;
+  font-weight: 600;
+  color: var(--muted, #6e6e73);
+}
+
+.entry ol.sense_single,
+.entry ol.sense_multiple { counter-reset: sense-counter; }
+
+.entry .def { }
+
+.entry .examples,
+.entry .unbox {
+  display: block;
+  color: var(--muted, #6e6e73);
+  margin: 4px 0 4px 0;
+  font-style: italic;
+}
+
+.entry .x {
+  display: block;
+  margin: 2px 0;
+}
+
+.entry a.Ref span.ndv {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
+.entry .idioms,
+.entry .idm-g {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #e3e3e6);
+}
+
+.entry .idm {
+  font-weight: 600;
+}
+
+.entry .collapse,
+.entry .more_info {
+  display: none;
+}
+
+.entry .link-right,
+.entry a[href="#relatedentries"] {
+  display: none; /* "jump to other results" link has nothing to jump to here */
+}
+
+.entry table {
+  border-collapse: collapse;
+  margin: 10px 0;
+}
+
+.entry table td, .entry table th {
+  border: 1px solid var(--border, #e3e3e6);
+  padding: 4px 8px;
+}
