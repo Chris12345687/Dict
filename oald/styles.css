@@ -188,6 +188,81 @@ main {
 
 .entry { line-height: 1.5; font-size: 16px; }
 
+.dict-source {
+  margin-bottom: 28px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dict-source:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.dict-source-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+
 .loading { color: var(--muted); font-size: 14px; padding: 20px 4px; }
+
+.offline-banner {
+  max-width: 760px;
+  margin: 12px auto 0 auto;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.offline-banner.hidden { display: none; }
+
+#offlineBannerText { margin-bottom: 10px; color: var(--fg); }
+
+#offlineDownloadBtn {
+  border: none;
+  background: var(--accent);
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+#offlineDownloadBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.offline-progress-wrap {
+  margin-top: 10px;
+  height: 6px;
+  background: var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.offline-progress-wrap.hidden { display: none; }
+
+.offline-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.offline-progress-text {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.offline-progress-text.hidden { display: none; }
 
 .error { color: #d93025; padding: 20px 4px; }

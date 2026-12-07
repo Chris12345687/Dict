@@ -1,8 +1,9 @@
 "use strict";
 
 const ASSET_BASE = "assets/";
-const shardCache = new Map();      // letter -> {word: html}
-let wordIndexData = null;          // { words: [...], index: { lower: [letters] } }
+const SOURCES = { oald: "Oxford Advanced Learner's", cald: "Cambridge Advanced Learner's" };
+const shardCache = new Map();      // "src:letter" -> {word: html}
+let wordIndexData = null;          // { words: [...], index: { lower: [{src,l,w}] } }
 let synonymsData = null;           // { lower: [synonyms] }
 let synonymsLoadingPromise = null;
 
@@ -14,7 +15,21 @@ const els = {
   entry: document.getElementById("entry"),
   synonymsBox: document.getElementById("synonymsBox"),
   synonymsList: document.getElementById("synonymsList"),
+  offlineBanner: document.getElementById("offlineBanner"),
+  offlineBannerText: document.getElementById("offlineBannerText"),
+  offlineDownloadBtn: document.getElementById("offlineDownloadBtn"),
+  offlineProgressWrap: document.getElementById("offlineProgressWrap"),
+  offlineProgressBar: document.getElementById("offlineProgressBar"),
+  offlineProgressText: document.getElementById("offlineProgressText"),
 };
+
+// Every shard file that exists, so the "download for offline" button knows
+// exactly what to fetch (rather than only caching words you happen to look up).
+const PRECACHE_MANIFEST = {
+  oald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","à","é"],
+  cald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","à","é","ü","π"],
+};
+const OFFLINE_DONE_KEY = "dict_fully_offline_v2";
 
 // ---------- Decompression helpers ----------
 
@@ -71,39 +86,38 @@ function letterForWord(word) {
   return /[a-z]/.test(first) ? first : "_";
 }
 
-async function ensureShard(letter) {
-  if (shardCache.has(letter)) return shardCache.get(letter);
-  const data = await fetchGzipJSON(ASSET_BASE + "shards/" + encodeURIComponent(letter) + ".json.gz");
-  shardCache.set(letter, data);
+async function ensureShard(src, letter) {
+  const key = src + ":" + letter;
+  if (shardCache.has(key)) return shardCache.get(key);
+  const data = await fetchGzipJSON(ASSET_BASE + "shards/" + src + "/" + encodeURIComponent(letter) + ".json.gz");
+  shardCache.set(key, data);
   return data;
 }
 
 // ---------- Lookup ----------
 
-async function lookupExact(word) {
+// Returns an array of hits, one per source dictionary that has this word:
+// [{ src, word, html }, ...]
+async function lookupAll(word) {
   const idx = await ensureWordIndex();
-  const entries = idx.index[word.toLowerCase()];
-  if (entries && entries.length) {
-    for (const e of entries) {
-      const shard = await ensureShard(e.l);
-      if (Object.prototype.hasOwnProperty.call(shard, e.w)) {
-        return { word: e.w, html: shard[e.w] };
-      }
+  const entries = idx.index[word.toLowerCase()] || [];
+  const hits = [];
+  const seenSrc = new Set();
+  for (const e of entries) {
+    if (seenSrc.has(e.src)) continue;
+    const shard = await ensureShard(e.src, e.l);
+    if (Object.prototype.hasOwnProperty.call(shard, e.w)) {
+      hits.push({ src: e.src, word: e.w, html: shard[e.w] });
+      seenSrc.add(e.src);
     }
   }
-  // last-resort direct shard probe by first letter, exact key match only
-  const letter = letterForWord(word);
-  const shard = await ensureShard(letter);
-  if (Object.prototype.hasOwnProperty.call(shard, word)) {
-    return { word, html: shard[word] };
-  }
-  return null;
+  return hits;
 }
 
-async function resolveBwordTarget(raw) {
+async function resolveBwordTarget(raw, preferredSrc) {
   // raw like "code-name#code_name_topg_1" or "james-bond".
-  // The dictionary's own key variants already include these exact slugs
-  // (e.g. "James Bond|james-bond"), so look the slug up directly first.
+  // A cross-reference link inside an entry almost always points to another
+  // headword within the SAME dictionary, so try that source first.
   let target = raw.split("#")[0];
   try { target = decodeURIComponent(target); } catch (e) { /* ignore */ }
 
@@ -111,11 +125,14 @@ async function resolveBwordTarget(raw) {
   const candidates = [target.toLowerCase(), target.replace(/-/g, " ").toLowerCase()];
   for (const cand of candidates) {
     const entries = idx.index[cand];
-    if (entries && entries.length) {
-      const shard = await ensureShard(entries[0].l);
-      const w = entries[0].w;
-      if (Object.prototype.hasOwnProperty.call(shard, w)) {
-        return { word: w, html: shard[w] };
+    if (!entries || !entries.length) continue;
+    const ordered = preferredSrc
+      ? entries.slice().sort((a, b) => (a.src === preferredSrc ? -1 : 1) - (b.src === preferredSrc ? -1 : 1))
+      : entries;
+    for (const e of ordered) {
+      const shard = await ensureShard(e.src, e.l);
+      if (Object.prototype.hasOwnProperty.call(shard, e.w)) {
+        return { src: e.src, word: e.w, html: shard[e.w] };
       }
     }
   }
@@ -138,33 +155,57 @@ function stripStrayAssetTags(html) {
   return html.replace(/<link[^>]*>/gi, "").replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
 }
 
-function renderEntry(word, html) {
+function renderEntry(word, hits) {
   els.status.classList.add("hidden");
-  els.entry.innerHTML = stripStrayAssetTags(html);
-  wireInternalLinks();
+  els.entry.innerHTML = "";
+  hits.forEach((hit) => {
+    const section = document.createElement("section");
+    section.className = "dict-source";
+    const label = document.createElement("div");
+    label.className = "dict-source-label";
+    label.textContent = SOURCES[hit.src] || hit.src;
+    const body = document.createElement("div");
+    body.className = "dict-source-body";
+    body.innerHTML = stripStrayAssetTags(hit.html);
+    section.appendChild(label);
+    section.appendChild(body);
+    els.entry.appendChild(section);
+    wireInternalLinks(body, hit.src);
+    hideBrokenImages(body);
+  });
   renderSynonymsFor(word);
   window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
 }
 
-function wireInternalLinks() {
-  const links = els.entry.querySelectorAll('a[href^="bword://"]');
-  links.forEach((a) => {
+function hideBrokenImages(container) {
+  // Pronunciation speaker icons (snd_uk.png / snd_us.png) and similar small
+  // assets aren't bundled (no .mdd was provided), so hide them on failure
+  // instead of showing broken-image placeholders.
+  container.querySelectorAll("img").forEach((img) => {
+    img.addEventListener("error", () => { img.style.display = "none"; }, { once: true });
+  });
+}
+
+function wireInternalLinks(container, source) {
+  container.querySelectorAll('a[href^="bword://"]').forEach((a) => {
     a.addEventListener("click", async (ev) => {
       ev.preventDefault();
       const href = a.getAttribute("href").replace(/^bword:\/\//, "");
       els.entry.classList.add("loading");
-      const hit = await resolveBwordTarget(href);
-      els.entry.classList.remove("loading");
+      const hit = await resolveBwordTarget(href, source);
       if (hit) {
+        const allHits = await lookupAll(hit.word);
+        els.entry.classList.remove("loading");
         els.searchBox.value = hit.word;
-        renderEntry(hit.word, hit.html);
+        renderEntry(hit.word, allHits.length ? allHits : [hit]);
       } else {
+        els.entry.classList.remove("loading");
         setStatus('Could not find a linked entry for "' + href.split("#")[0].replace(/-/g, " ") + '".');
       }
     });
   });
   // disable audio links visually (no audio assets bundled)
-  els.entry.querySelectorAll('a[href^="sound://"]').forEach((a) => {
+  container.querySelectorAll('a[href^="sound://"]').forEach((a) => {
     a.setAttribute("title", "Audio not available offline");
     a.addEventListener("click", (ev) => ev.preventDefault());
   });
@@ -206,9 +247,9 @@ async function performSearch(raw) {
   if (!word) { setStatus("Type a word to look it up."); return; }
   setStatus("Looking up “" + word + "”…");
   try {
-    const hit = await lookupExact(word);
-    if (hit) {
-      renderEntry(hit.word, hit.html);
+    const hits = await lookupAll(word);
+    if (hits.length) {
+      renderEntry(hits[0].word, hits);
     } else {
       setStatus('No entry found for "' + word + '".');
     }
@@ -292,6 +333,85 @@ document.addEventListener("click", (ev) => {
   }
 });
 
+// ---------- Full offline download ----------
+
+function totalShardCount() {
+  return PRECACHE_MANIFEST.oald.length + PRECACHE_MANIFEST.cald.length;
+}
+
+function isFullyCached() {
+  return localStorage.getItem(OFFLINE_DONE_KEY) === "1";
+}
+
+async function runWithConcurrency(tasks, limit, onProgress) {
+  let next = 0;
+  let done = 0;
+  let failed = 0;
+  async function worker() {
+    while (next < tasks.length) {
+      const i = next++;
+      try {
+        await tasks[i]();
+      } catch (e) {
+        failed++;
+        console.warn("Precache task failed:", e);
+      }
+      done++;
+      onProgress(done, tasks.length);
+    }
+  }
+  const workers = [];
+  for (let w = 0; w < limit; w++) workers.push(worker());
+  await Promise.all(workers);
+  return { failed };
+}
+
+async function downloadFullDictionary() {
+  els.offlineDownloadBtn.disabled = true;
+  els.offlineDownloadBtn.textContent = "Downloading…";
+  els.offlineProgressWrap.classList.remove("hidden");
+  els.offlineProgressText.classList.remove("hidden");
+
+  const tasks = [];
+  for (const src of Object.keys(PRECACHE_MANIFEST)) {
+    for (const letter of PRECACHE_MANIFEST[src]) {
+      tasks.push(() => ensureShard(src, letter));
+    }
+  }
+  tasks.push(() => ensureSynonyms());
+  tasks.push(() => ensureWordIndex());
+
+  const total = tasks.length;
+  const { failed } = await runWithConcurrency(tasks, 4, (done, total) => {
+    const pct = Math.round((done / total) * 100);
+    els.offlineProgressBar.style.width = pct + "%";
+    els.offlineProgressText.textContent = `Caching ${done} of ${total} files… (${pct}%)`;
+  });
+
+  if (failed === 0) {
+    localStorage.setItem(OFFLINE_DONE_KEY, "1");
+    els.offlineBannerText.textContent = "✓ Full dictionary is cached — it now works with no internet connection.";
+    els.offlineDownloadBtn.classList.add("hidden");
+    els.offlineProgressText.textContent = "Done.";
+    setTimeout(() => els.offlineBanner.classList.add("hidden"), 4000);
+  } else {
+    els.offlineDownloadBtn.disabled = false;
+    els.offlineDownloadBtn.textContent = "Retry";
+    els.offlineBannerText.textContent = `${failed} file(s) failed to download (check your connection). You can retry — already-downloaded parts won't be re-fetched.`;
+  }
+}
+
+function initOfflineBanner() {
+  if (isFullyCached()) {
+    els.offlineBanner.classList.add("hidden");
+    return;
+  }
+  const count = totalShardCount();
+  els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~65 MB) so every word works with no internet connection.`;
+  els.offlineBanner.classList.remove("hidden");
+  els.offlineDownloadBtn.addEventListener("click", () => downloadFullDictionary());
+}
+
 // ---------- Init ----------
 
 (async function init() {
@@ -303,6 +423,8 @@ document.addEventListener("click", (ev) => {
   }
   // Kick off synonyms load in background (non-blocking)
   ensureSynonyms().catch(() => {});
+
+  initOfflineBanner();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW registration failed", e));

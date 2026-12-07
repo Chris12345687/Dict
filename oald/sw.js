@@ -1,4 +1,4 @@
-const CACHE_NAME = "oald-dict-v1";
+const CACHE_NAME = "dict-v3";
 
 const APP_SHELL = [
   "./",

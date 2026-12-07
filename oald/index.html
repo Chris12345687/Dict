@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Oxford Dictionary</title>
+<title>Oxford & Cambridge Dictionary</title>
 <link rel="manifest" href="manifest.json">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -20,6 +20,15 @@
     </div>
     <ul id="suggestions" class="suggestions hidden"></ul>
   </header>
+
+  <div id="offlineBanner" class="offline-banner hidden">
+    <div id="offlineBannerText">Download the full dictionary (~65 MB) so every word works with no internet connection.</div>
+    <button id="offlineDownloadBtn">Make available offline</button>
+    <div id="offlineProgressWrap" class="offline-progress-wrap hidden">
+      <div id="offlineProgressBar" class="offline-progress-bar"></div>
+    </div>
+    <div id="offlineProgressText" class="offline-progress-text hidden"></div>
+  </div>
 
   <main id="content">
     <div id="status" class="status">Type a word to look it up. Works offline once cached.</div>
