@@ -211,6 +211,14 @@ main {
 
 .loading { color: var(--muted); font-size: 14px; padding: 20px 4px; }
 
+.did-you-mean { padding: 12px 4px; }
+
+.did-you-mean-title {
+  color: var(--muted);
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+
 .offline-banner {
   max-width: 760px;
   margin: 12px auto 0 auto;

@@ -141,6 +141,32 @@ async function resolveBwordTarget(raw, preferredSrc) {
 
 // ---------- Rendering ----------
 
+function showDidYouMean(word, suggestions) {
+  els.entry.innerHTML = "";
+  els.synonymsBox.classList.add("hidden");
+  els.status.classList.add("hidden");
+  const wrap = document.createElement("div");
+  wrap.className = "did-you-mean";
+  const title = document.createElement("div");
+  title.className = "did-you-mean-title";
+  title.textContent = 'No entry for "' + word + '". Did you mean:';
+  wrap.appendChild(title);
+  const list = document.createElement("div");
+  list.className = "syn-list";
+  suggestions.forEach((s) => {
+    const chip = document.createElement("span");
+    chip.className = "syn-chip";
+    chip.textContent = s;
+    chip.addEventListener("click", () => {
+      els.searchBox.value = s;
+      performSearch(s);
+    });
+    list.appendChild(chip);
+  });
+  wrap.appendChild(list);
+  els.entry.appendChild(wrap);
+}
+
 function setStatus(msg) {
   els.status.textContent = msg;
   els.status.classList.remove("hidden");
@@ -251,13 +277,57 @@ async function performSearch(raw) {
     if (hits.length) {
       renderEntry(hits[0].word, hits);
     } else {
-      setStatus('No entry found for "' + word + '".');
+      const idx = await ensureWordIndex();
+      const suggestions = fuzzyMatches(word, idx.words, 8);
+      if (suggestions.length) {
+        showDidYouMean(word, suggestions);
+      } else {
+        setStatus('No entry found for "' + word + '".');
+      }
     }
   } catch (e) {
     els.status.textContent = "Something went wrong looking that up. If you're offline, this word may not be cached yet.";
     els.status.classList.remove("hidden");
     console.error(e);
   }
+}
+
+// ---------- Fuzzy ("did you mean") fallback ----------
+// Used only when normal prefix/contains search finds nothing — e.g. a typo
+// like "remidiation" should still surface "remediation", "remedy", "remedial".
+
+function levenshtein(a, b, maxDist) {
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  let prev = new Array(lb + 1);
+  let curr = new Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1; // early exit, can't improve
+    [prev, curr] = [curr, prev];
+  }
+  return prev[lb];
+}
+
+function fuzzyMatches(query, words, limit) {
+  const q = query.toLowerCase();
+  const maxDist = q.length <= 4 ? 1 : q.length <= 7 ? 2 : 3;
+  const scored = [];
+  for (const w of words) {
+    const lw = w.toLowerCase();
+    if (Math.abs(lw.length - q.length) > maxDist) continue;
+    const d = levenshtein(q, lw, maxDist);
+    if (d <= maxDist) scored.push([d, w]);
+  }
+  scored.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]));
+  return scored.slice(0, limit).map((s) => s[1]);
 }
 
 function hideSuggestions() {
@@ -280,14 +350,42 @@ async function updateSuggestions(query) {
     else if (lw.includes(q)) contains.push(w);
   }
   startsWith.sort((a, b) => a.localeCompare(b));
-  contains.sort((a, b) => a.localeCompare(b));
-  const matches = startsWith.concat(contains).slice(0, 40);
+  // Rank "contains" matches so real compound words (meltdown, breakdown —
+  // the term as a true suffix) surface above long idiom/phrase entries
+  // (back down, batten down the hatches) that merely happen to include it.
+  function containsRank(w) {
+    const lw = w.toLowerCase();
+    const isPhrase = /[\s(){}/]/.test(w);
+    const isSuffix = lw.endsWith(q);
+    return (isPhrase ? 2 : 0) + (isSuffix ? 0 : 1);
+  }
+  contains.sort((a, b) => {
+    const r = containsRank(a) - containsRank(b);
+    return r !== 0 ? r : a.localeCompare(b);
+  });
+  // Reserve room for both groups: if "starts with" alone is long (e.g.
+  // "down" has 20+ matches like downfall, downhill...), don't let it crowd
+  // out "contains" words like meltdown, breakdown, showdown.
+  const startsWithShown = startsWith.slice(0, 30);
+  const containsShown = contains.slice(0, 60);
+  let matches = startsWithShown.concat(containsShown);
+  let fuzzy = [];
+  if (!matches.length) {
+    fuzzy = fuzzyMatches(q, idx.words, 12);
+    matches = fuzzy;
+  }
   if (!matches.length) { hideSuggestions(); return; }
   els.suggestions.innerHTML = "";
   matches.forEach((w, i) => {
-    if (i === startsWith.length && startsWith.length > 0 && i < matches.length) {
+    if (i === startsWithShown.length && startsWithShown.length > 0 && i < matches.length) {
       const divider = document.createElement("li");
       divider.textContent = "Also contains “" + q + "”";
+      divider.className = "suggestions-divider";
+      els.suggestions.appendChild(divider);
+    }
+    if (fuzzy.length && i === 0) {
+      const divider = document.createElement("li");
+      divider.textContent = "Did you mean…";
       divider.className = "suggestions-divider";
       els.suggestions.appendChild(divider);
     }
