@@ -26,16 +26,16 @@ const els = {
 // Every shard file that exists, so the "download for offline" button knows
 // exactly what to fetch (rather than only caching words you happen to look up).
 const PRECACHE_MANIFEST = {
-  oald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","à","é"],
-  cald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","à","é","ü","π"],
+  oald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"],
+  cald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"],
 };
-const OFFLINE_DONE_KEY = "dict_fully_offline_v2";
+const OFFLINE_DONE_KEY = "dict_fully_offline_v3";
 
 // ---------- Decompression helpers ----------
 
 async function fetchGzipJSON(url) {
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Fetch failed (${resp.status}): ${url}`);
+  if (!resp.ok) throw new Error("Fetch failed: " + url);
   const buf = await resp.arrayBuffer();
   const bytes = await inflateGzip(new Uint8Array(buf));
   const text = new TextDecoder("utf-8").decode(bytes);
@@ -59,7 +59,7 @@ async function inflateGzip(uint8arr) {
 
 async function fetchPlainJSON(url) {
   const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Fetch failed (${resp.status}): ${url}`);
+  if (!resp.ok) throw new Error("Fetch failed: " + url);
   return resp.json();
 }
 
@@ -86,20 +86,18 @@ function letterForWord(word) {
   return /[a-z]/.test(first) ? first : "_";
 }
 
-function shardUrl(src, letter) {
-  return ASSET_BASE + "shards/" + src + "/" + encodeURIComponent(letter) + ".json.gz";
-}
-
 async function ensureShard(src, letter) {
   const key = src + ":" + letter;
   if (shardCache.has(key)) return shardCache.get(key);
-  const data = await fetchGzipJSON(shardUrl(src, letter));
+  const data = await fetchGzipJSON(ASSET_BASE + "shards/" + src + "/" + encodeURIComponent(letter) + ".json.gz");
   shardCache.set(key, data);
   return data;
 }
 
 // ---------- Lookup ----------
 
+// Returns an array of hits, one per source dictionary that has this word:
+// [{ src, word, html }, ...]
 async function lookupAll(word) {
   const idx = await ensureWordIndex();
   const entries = idx.index[word.toLowerCase()] || [];
@@ -117,6 +115,9 @@ async function lookupAll(word) {
 }
 
 async function resolveBwordTarget(raw, preferredSrc) {
+  // raw like "code-name#code_name_topg_1" or "james-bond".
+  // A cross-reference link inside an entry almost always points to another
+  // headword within the SAME dictionary, so try that source first.
   let target = raw.split("#")[0];
   try { target = decodeURIComponent(target); } catch (e) { /* ignore */ }
 
@@ -148,6 +149,9 @@ function setStatus(msg) {
 }
 
 function stripStrayAssetTags(html) {
+  // The source MDX entries carry their own <link>/<script> tags pointing at
+  // oald10.css/oald10.js (the original app's own stylesheet/script, not
+  // ours), which just 404 harmlessly since we style entries ourselves.
   return html.replace(/<link[^>]*>/gi, "").replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
 }
 
@@ -174,6 +178,9 @@ function renderEntry(word, hits) {
 }
 
 function hideBrokenImages(container) {
+  // Pronunciation speaker icons (snd_uk.png / snd_us.png) and similar small
+  // assets aren't bundled (no .mdd was provided), so hide them on failure
+  // instead of showing broken-image placeholders.
   container.querySelectorAll("img").forEach((img) => {
     img.addEventListener("error", () => { img.style.display = "none"; }, { once: true });
   });
@@ -197,6 +204,7 @@ function wireInternalLinks(container, source) {
       }
     });
   });
+  // disable audio links visually (no audio assets bundled)
   container.querySelectorAll('a[href^="sound://"]').forEach((a) => {
     a.setAttribute("title", "Audio not available offline");
     a.addEventListener("click", (ev) => ev.preventDefault());
@@ -261,6 +269,9 @@ async function updateSuggestions(query) {
   const q = query.trim().toLowerCase();
   if (!q) { hideSuggestions(); return; }
   const idx = await ensureWordIndex();
+  // Two tiers: words starting with the term come first (the "main" matches),
+  // then words that merely contain the term elsewhere (e.g. searching "morph"
+  // surfaces "morph", "morpheme", "morphology" before "endomorph", "amorphous").
   const startsWith = [];
   const contains = [];
   for (const w of idx.words) {
@@ -335,16 +346,15 @@ function isFullyCached() {
 async function runWithConcurrency(tasks, limit, onProgress) {
   let next = 0;
   let done = 0;
-  const failures = [];
+  let failed = 0;
   async function worker() {
     while (next < tasks.length) {
       const i = next++;
-      const item = tasks[i];
       try {
-        await item.run();
+        await tasks[i]();
       } catch (e) {
-        failures.push({ label: item.label, error: e });
-        console.warn("Precache task failed:", item.label, e);
+        failed++;
+        console.warn("Precache task failed:", e);
       }
       done++;
       onProgress(done, tasks.length);
@@ -353,7 +363,7 @@ async function runWithConcurrency(tasks, limit, onProgress) {
   const workers = [];
   for (let w = 0; w < limit; w++) workers.push(worker());
   await Promise.all(workers);
-  return { failed: failures.length, failures };
+  return { failed };
 }
 
 async function downloadFullDictionary() {
@@ -365,16 +375,14 @@ async function downloadFullDictionary() {
   const tasks = [];
   for (const src of Object.keys(PRECACHE_MANIFEST)) {
     for (const letter of PRECACHE_MANIFEST[src]) {
-      tasks.push({
-        label: shardUrl(src, letter),
-        run: () => ensureShard(src, letter),
-      });
+      tasks.push(() => ensureShard(src, letter));
     }
   }
-  tasks.push({ label: ASSET_BASE + "synonyms.json.gz", run: () => ensureSynonyms() });
-  tasks.push({ label: ASSET_BASE + "word_index.json", run: () => ensureWordIndex() });
+  tasks.push(() => ensureSynonyms());
+  tasks.push(() => ensureWordIndex());
 
-  const { failed, failures } = await runWithConcurrency(tasks, 4, (done, total) => {
+  const total = tasks.length;
+  const { failed } = await runWithConcurrency(tasks, 4, (done, total) => {
     const pct = Math.round((done / total) * 100);
     els.offlineProgressBar.style.width = pct + "%";
     els.offlineProgressText.textContent = `Caching ${done} of ${total} files… (${pct}%)`;
@@ -389,9 +397,7 @@ async function downloadFullDictionary() {
   } else {
     els.offlineDownloadBtn.disabled = false;
     els.offlineDownloadBtn.textContent = "Retry";
-    const sample = failures.slice(0, 3).map((f) => f.label).join(", ");
-    els.offlineBannerText.textContent =
-      `${failed} file(s) failed to download (${sample}${failures.length > 3 ? ", …" : ""}). Check DevTools Console for details.`;
+    els.offlineBannerText.textContent = `${failed} file(s) failed to download (check your connection). You can retry — already-downloaded parts won't be re-fetched.`;
   }
 }
 
@@ -415,7 +421,9 @@ function initOfflineBanner() {
     els.status.textContent = "Could not load the dictionary index. Check your connection and reload.";
     console.error(e);
   }
+  // Kick off synonyms load in background (non-blocking)
   ensureSynonyms().catch(() => {});
+
   initOfflineBanner();
 
   if ("serviceWorker" in navigator) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "dict-v3";
+const CACHE_NAME = "dict-v4";
 
 const APP_SHELL = [
   "./",
