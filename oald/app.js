@@ -366,28 +366,30 @@ async function updateSuggestions(query) {
   // Reserve room for both groups: if "starts with" alone is long (e.g.
   // "down" has 20+ matches like downfall, downhill...), don't let it crowd
   // out "contains" words like meltdown, breakdown, showdown.
-  const startsWithShown = startsWith.slice(0, 30);
-  const containsShown = contains.slice(0, 60);
-  let matches = startsWithShown.concat(containsShown);
+  // Show every match — no artificial cap. For short/common queries this can
+  // be thousands of words, so render via a single DocumentFragment (one
+  // reflow) instead of appending one <li> at a time (which would lag).
+  let matches = startsWith.concat(contains);
   let fuzzy = [];
   if (!matches.length) {
-    fuzzy = fuzzyMatches(q, idx.words, 12);
+    fuzzy = fuzzyMatches(q, idx.words, 20);
     matches = fuzzy;
   }
   if (!matches.length) { hideSuggestions(); return; }
-  els.suggestions.innerHTML = "";
+
+  const frag = document.createDocumentFragment();
   matches.forEach((w, i) => {
-    if (i === startsWithShown.length && startsWithShown.length > 0 && i < matches.length) {
+    if (i === startsWith.length && startsWith.length > 0 && i < matches.length) {
       const divider = document.createElement("li");
-      divider.textContent = "Also contains “" + q + "”";
+      divider.textContent = "Also contains “" + q + "” (" + contains.length + ")";
       divider.className = "suggestions-divider";
-      els.suggestions.appendChild(divider);
+      frag.appendChild(divider);
     }
     if (fuzzy.length && i === 0) {
       const divider = document.createElement("li");
       divider.textContent = "Did you mean…";
       divider.className = "suggestions-divider";
-      els.suggestions.appendChild(divider);
+      frag.appendChild(divider);
     }
     const li = document.createElement("li");
     li.textContent = w;
@@ -397,8 +399,10 @@ async function updateSuggestions(query) {
       hideSuggestions();
       performSearch(w);
     });
-    els.suggestions.appendChild(li);
+    frag.appendChild(li);
   });
+  els.suggestions.innerHTML = "";
+  els.suggestions.appendChild(frag);
   els.suggestions.classList.remove("hidden");
 }
 
