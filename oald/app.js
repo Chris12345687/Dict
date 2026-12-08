@@ -1,7 +1,7 @@
 "use strict";
 
 const ASSET_BASE = "assets/";
-const SOURCES = { oald: "Oxford Advanced Learner's", cald: "Cambridge Advanced Learner's" };
+const SOURCES = { oald: "Oxford Advanced Learner's", cald: "Cambridge Advanced Learner's", coed: "Concise Oxford English Dictionary" };
 const shardCache = new Map();      // "src:letter" -> {word: html}
 let wordIndexData = null;          // { words: [...], index: { lower: [{src,l,w}] } }
 let synonymsData = null;           // { lower: [synonyms] }
@@ -28,8 +28,9 @@ const els = {
 const PRECACHE_MANIFEST = {
   oald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"],
   cald: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"],
+  coed: ["_","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z"],
 };
-const OFFLINE_DONE_KEY = "dict_fully_offline_v3";
+const OFFLINE_DONE_KEY = "dict_fully_offline_v4";
 
 // ---------- Decompression helpers ----------
 
@@ -438,7 +439,7 @@ document.addEventListener("click", (ev) => {
 // ---------- Full offline download ----------
 
 function totalShardCount() {
-  return PRECACHE_MANIFEST.oald.length + PRECACHE_MANIFEST.cald.length;
+  return Object.values(PRECACHE_MANIFEST).reduce((sum, letters) => sum + letters.length, 0);
 }
 
 function isFullyCached() {
@@ -509,7 +510,7 @@ function initOfflineBanner() {
     return;
   }
   const count = totalShardCount();
-  els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~65 MB) so every word works with no internet connection.`;
+  els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~70 MB) so every word works with no internet connection.`;
   els.offlineBanner.classList.remove("hidden");
   els.offlineDownloadBtn.addEventListener("click", () => downloadFullDictionary());
 }
