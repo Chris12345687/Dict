@@ -18,6 +18,7 @@ const els = {
   offlineBanner: document.getElementById("offlineBanner"),
   offlineBannerText: document.getElementById("offlineBannerText"),
   offlineDownloadBtn: document.getElementById("offlineDownloadBtn"),
+  offlineCheckBtn: document.getElementById("offlineCheckBtn"),
   offlineProgressWrap: document.getElementById("offlineProgressWrap"),
   offlineProgressBar: document.getElementById("offlineProgressBar"),
   offlineProgressText: document.getElementById("offlineProgressText"),
@@ -461,12 +462,56 @@ document.addEventListener("click", (ev) => {
 
 // ---------- Full offline download ----------
 
-function totalShardCount() {
-  return Object.values(PRECACHE_MANIFEST).reduce((sum, letters) => sum + letters.length, 0);
+// Must match sw.js's CACHE_NAME — this lets the page itself inspect what the
+// service worker has actually stored, instead of just trusting a remembered
+// flag (which could be wrong if files failed silently, storage was cleared,
+// or the app was updated since).
+const SW_CACHE_NAME = "dict-v6";
+
+// word_index.json and synonyms.json.gz are fetched eagerly at startup — on a
+// first-ever visit that can happen before the service worker has finished
+// registering, so that particular request is never seen by its cache logic.
+// ensureWordIndex()/ensureSynonyms() would then short-circuit via their
+// in-memory copy and silently skip re-fetching. For precaching specifically,
+// force a real network fetch so the service worker gets a chance to cache it.
+async function forceFetchForCache(url) {
+  const resp = await fetch(url, { cache: "reload" });
+  if (!resp.ok) throw new Error("Fetch failed: " + url);
 }
 
-function isFullyCached() {
-  return localStorage.getItem(OFFLINE_DONE_KEY) === "1";
+function buildAssetManifest() {
+  const items = [];
+  for (const src of Object.keys(PRECACHE_MANIFEST)) {
+    for (const letter of PRECACHE_MANIFEST[src]) {
+      const url = ASSET_BASE + "shards/" + src + "/" + encodeURIComponent(letter) + ".json.gz";
+      items.push({ url, task: () => ensureShard(src, letter) });
+    }
+  }
+  const synUrl = ASSET_BASE + "synonyms.json.gz";
+  const idxUrl = ASSET_BASE + "word_index.json";
+  items.push({ url: synUrl, task: () => forceFetchForCache(synUrl) });
+  items.push({ url: idxUrl, task: () => forceFetchForCache(idxUrl) });
+  return items;
+}
+
+function totalShardCount() {
+  return buildAssetManifest().length;
+}
+
+// Ground-truth check: actually looks inside the service worker's cache
+// storage rather than trusting a saved flag.
+async function checkCacheStatus() {
+  const manifest = buildAssetManifest();
+  if (!("caches" in window)) return { supported: false };
+  const cache = await caches.open(SW_CACHE_NAME);
+  const missing = [];
+  for (const item of manifest) {
+    const match = await cache.match(new Request(item.url, { method: "GET" }), { ignoreSearch: true });
+    // cache.match needs a full URL to compare reliably across origins/paths
+    const absoluteMatch = match || (await cache.match(new URL(item.url, location.href).toString()));
+    if (!absoluteMatch) missing.push(item);
+  }
+  return { supported: true, total: manifest.length, missing };
 }
 
 async function runWithConcurrency(tasks, limit, onProgress) {
@@ -492,34 +537,27 @@ async function runWithConcurrency(tasks, limit, onProgress) {
   return { failed };
 }
 
-async function downloadFullDictionary() {
+async function runDownload(items, labelPrefix) {
   els.offlineDownloadBtn.disabled = true;
+  els.offlineCheckBtn.disabled = true;
   els.offlineDownloadBtn.textContent = "Downloading…";
   els.offlineProgressWrap.classList.remove("hidden");
   els.offlineProgressText.classList.remove("hidden");
 
-  const tasks = [];
-  for (const src of Object.keys(PRECACHE_MANIFEST)) {
-    for (const letter of PRECACHE_MANIFEST[src]) {
-      tasks.push(() => ensureShard(src, letter));
-    }
-  }
-  tasks.push(() => ensureSynonyms());
-  tasks.push(() => ensureWordIndex());
-
-  const total = tasks.length;
+  const tasks = items.map((item) => item.task);
   const { failed } = await runWithConcurrency(tasks, 4, (done, total) => {
     const pct = Math.round((done / total) * 100);
     els.offlineProgressBar.style.width = pct + "%";
-    els.offlineProgressText.textContent = `Caching ${done} of ${total} files… (${pct}%)`;
+    els.offlineProgressText.textContent = `${labelPrefix} ${done} of ${total} files… (${pct}%)`;
   });
 
+  els.offlineCheckBtn.disabled = false;
   if (failed === 0) {
     localStorage.setItem(OFFLINE_DONE_KEY, "1");
     els.offlineBannerText.textContent = "✓ Full dictionary is cached — it now works with no internet connection.";
     els.offlineDownloadBtn.classList.add("hidden");
+    els.offlineCheckBtn.classList.remove("hidden");
     els.offlineProgressText.textContent = "Done.";
-    setTimeout(() => els.offlineBanner.classList.add("hidden"), 4000);
   } else {
     els.offlineDownloadBtn.disabled = false;
     els.offlineDownloadBtn.textContent = "Retry";
@@ -527,20 +565,64 @@ async function downloadFullDictionary() {
   }
 }
 
+async function handleCheckOfflineStatus() {
+  els.offlineCheckBtn.disabled = true;
+  els.offlineCheckBtn.textContent = "Checking…";
+  const result = await checkCacheStatus();
+  els.offlineCheckBtn.disabled = false;
+  els.offlineCheckBtn.textContent = "Check offline status";
+
+  if (!result.supported) {
+    els.offlineBannerText.textContent = "This browser doesn't support checking offline storage directly.";
+    return;
+  }
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (result.missing.length === 0) {
+    localStorage.setItem(OFFLINE_DONE_KEY, "1");
+    els.offlineBannerText.textContent = `✓ Verified — all ${result.total} files are cached for offline use (checked ${timeStr}).`;
+    els.offlineDownloadBtn.classList.add("hidden");
+  } else {
+    els.offlineBannerText.textContent = `⚠ ${result.missing.length} of ${result.total} files are missing from offline storage (checked ${timeStr}).`;
+    els.offlineDownloadBtn.classList.remove("hidden");
+    els.offlineDownloadBtn.disabled = false;
+    els.offlineDownloadBtn.textContent = `Download ${result.missing.length} missing file(s)`;
+    els.offlineDownloadBtn.onclick = () => runDownload(result.missing, "Caching");
+  }
+}
+
 function initOfflineBanner() {
+  els.offlineBanner.classList.remove("hidden");
+  els.offlineCheckBtn.classList.remove("hidden");
+  els.offlineCheckBtn.onclick = handleCheckOfflineStatus;
+
   if (isFullyCached()) {
-    els.offlineBanner.classList.add("hidden");
+    els.offlineBannerText.textContent = "✓ Full dictionary was cached for offline use. Tap \u201cCheck offline status\u201d anytime to verify it's still intact.";
+    els.offlineDownloadBtn.classList.add("hidden");
     return;
   }
   const count = totalShardCount();
   els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~70 MB) so every word works with no internet connection.`;
-  els.offlineBanner.classList.remove("hidden");
-  els.offlineDownloadBtn.addEventListener("click", () => downloadFullDictionary());
+  els.offlineDownloadBtn.classList.remove("hidden");
+  els.offlineDownloadBtn.onclick = () => runDownload(buildAssetManifest(), "Caching");
+}
+
+function isFullyCached() {
+  return localStorage.getItem(OFFLINE_DONE_KEY) === "1";
 }
 
 // ---------- Init ----------
 
 (async function init() {
+  // Register the service worker before any other fetches where possible, so
+  // fewer of the app's own startup requests slip by uncontrolled on a
+  // first-ever visit (buildAssetManifest's forceFetchForCache above is the
+  // real safety net for this, but starting registration early reduces how
+  // often it's even needed).
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW registration failed", e));
+  }
+
   try {
     await ensureWordIndex();
   } catch (e) {
@@ -551,8 +633,4 @@ function initOfflineBanner() {
   ensureSynonyms().catch(() => {});
 
   initOfflineBanner();
-
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW registration failed", e));
-  }
 })();

@@ -260,6 +260,28 @@ main {
   cursor: default;
 }
 
+#offlineDownloadBtn.hidden { display: none; }
+
+.offline-banner-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.offline-check-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.offline-check-btn.hidden { display: none; }
+.offline-check-btn:disabled { opacity: 0.5; cursor: default; }
+
 .offline-progress-wrap {
   margin-top: 10px;
   height: 6px;
