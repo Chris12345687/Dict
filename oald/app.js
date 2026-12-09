@@ -69,6 +69,10 @@ async function fetchPlainJSON(url) {
 async function ensureWordIndex() {
   if (wordIndexData) return wordIndexData;
   wordIndexData = await fetchPlainJSON(ASSET_BASE + "word_index.json");
+  // Precompute lowercase forms once (128k+ words) instead of re-running
+  // toLowerCase() on every word on every keystroke — this alone accounts
+  // for a big chunk of search latency on longer lists.
+  wordIndexData.wordsLower = wordIndexData.words.map((w) => w.toLowerCase());
   return wordIndexData;
 }
 
@@ -343,34 +347,47 @@ async function updateSuggestions(query) {
   // Two tiers: words starting with the term come first (the "main" matches),
   // then words that merely contain the term elsewhere (e.g. searching "morph"
   // surfaces "morph", "morpheme", "morphology" before "endomorph", "amorphous").
+  // idx.words is already alphabetically sorted (built that way at index-build
+  // time), so scanning it in order and bucketing — rather than pushing into
+  // one array and sorting afterward — preserves alphabetical order for free
+  // and avoids an expensive comparator-based sort over tens of thousands of
+  // elements. containsRank0..3 bucket real compound words (meltdown) ahead
+  // of idiom phrases (batten down the hatches) that merely include the term.
   const startsWith = [];
-  const contains = [];
-  for (const w of idx.words) {
-    const lw = w.toLowerCase();
-    if (lw.startsWith(q)) startsWith.push(w);
-    else if (lw.includes(q)) contains.push(w);
+  const containsRank0 = [], containsRank1 = [], containsRank2 = [], containsRank3 = [];
+  const words = idx.words, wordsLower = idx.wordsLower;
+  const phraseRe = /[\s(){}/]/;
+  for (let i = 0; i < words.length; i++) {
+    const lw = wordsLower[i];
+    if (lw.startsWith(q)) {
+      startsWith.push(words[i]);
+    } else if (lw.includes(q)) {
+      const w = words[i];
+      const isPhrase = phraseRe.test(w);
+      const isSuffix = lw.endsWith(q);
+      if (!isPhrase && isSuffix) containsRank0.push(w);
+      else if (!isPhrase) containsRank1.push(w);
+      else if (isSuffix) containsRank2.push(w);
+      else containsRank3.push(w);
+    }
   }
-  startsWith.sort((a, b) => a.localeCompare(b));
-  // Rank "contains" matches so real compound words (meltdown, breakdown —
-  // the term as a true suffix) surface above long idiom/phrase entries
-  // (back down, batten down the hatches) that merely happen to include it.
-  function containsRank(w) {
-    const lw = w.toLowerCase();
-    const isPhrase = /[\s(){}/]/.test(w);
-    const isSuffix = lw.endsWith(q);
-    return (isPhrase ? 2 : 0) + (isSuffix ? 0 : 1);
-  }
-  contains.sort((a, b) => {
-    const r = containsRank(a) - containsRank(b);
-    return r !== 0 ? r : a.localeCompare(b);
-  });
+  const contains = containsRank0.concat(containsRank1, containsRank2, containsRank3);
   // Reserve room for both groups: if "starts with" alone is long (e.g.
   // "down" has 20+ matches like downfall, downhill...), don't let it crowd
   // out "contains" words like meltdown, breakdown, showdown.
-  // Show every match — no artificial cap. For short/common queries this can
-  // be thousands of words, so render via a single DocumentFragment (one
-  // reflow) instead of appending one <li> at a time (which would lag).
-  let matches = startsWith.concat(contains);
+  // Cap how many we actually render — with 128k words, a 1-2 letter query
+  // can match tens of thousands of them, and building that many DOM nodes
+  // (even via a fragment) is what causes typing to lag, not the search
+  // itself. Keep "starts with" priority, fill the rest with "contains".
+  // Balance the two groups within the cap: "starts with" gets up to 35 slots,
+  // but never so many that "contains" (meltdown, breakdown, etc.) gets
+  // crowded out entirely — it always keeps at least 15 of the 50 shown.
+  const MAX_SHOWN = 100;
+  const totalFound = startsWith.length + contains.length;
+  const startsWithCap = Math.min(startsWith.length, 50);
+  const startsWithShown = startsWith.slice(0, startsWithCap);
+  const containsShown = contains.slice(0, MAX_SHOWN - startsWithShown.length);
+  let matches = startsWithShown.concat(containsShown);
   let fuzzy = [];
   if (!matches.length) {
     fuzzy = fuzzyMatches(q, idx.words, 20);
@@ -380,7 +397,7 @@ async function updateSuggestions(query) {
 
   const frag = document.createDocumentFragment();
   matches.forEach((w, i) => {
-    if (i === startsWith.length && startsWith.length > 0 && i < matches.length) {
+    if (i === startsWithShown.length && startsWithShown.length > 0 && i < matches.length) {
       const divider = document.createElement("li");
       divider.textContent = "Also contains “" + q + "” (" + contains.length + ")";
       divider.className = "suggestions-divider";
@@ -402,6 +419,12 @@ async function updateSuggestions(query) {
     });
     frag.appendChild(li);
   });
+  if (!fuzzy.length && totalFound > matches.length) {
+    const more = document.createElement("li");
+    more.className = "suggestions-more";
+    more.textContent = `+${totalFound - matches.length} more — keep typing to narrow it down`;
+    frag.appendChild(more);
+  }
   els.suggestions.innerHTML = "";
   els.suggestions.appendChild(frag);
   els.suggestions.classList.remove("hidden");

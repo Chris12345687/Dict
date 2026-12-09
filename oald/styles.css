@@ -118,6 +118,18 @@ header {
   background: transparent;
 }
 
+.suggestions li.suggestions-more {
+  cursor: default;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 10px 12px;
+}
+
+.suggestions li.suggestions-more:active {
+  background: transparent;
+}
+
 main {
   flex: 1;
   overflow-y: auto;
