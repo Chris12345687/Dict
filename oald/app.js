@@ -19,6 +19,7 @@ const els = {
   offlineBannerText: document.getElementById("offlineBannerText"),
   offlineDownloadBtn: document.getElementById("offlineDownloadBtn"),
   offlineCheckBtn: document.getElementById("offlineCheckBtn"),
+  offlineRecacheBtn: document.getElementById("offlineRecacheBtn"),
   offlineProgressWrap: document.getElementById("offlineProgressWrap"),
   offlineProgressBar: document.getElementById("offlineProgressBar"),
   offlineProgressText: document.getElementById("offlineProgressText"),
@@ -665,6 +666,7 @@ async function runWithConcurrency(tasks, limit, onProgress) {
 async function runDownload(items, labelPrefix) {
   els.offlineDownloadBtn.disabled = true;
   els.offlineCheckBtn.disabled = true;
+  els.offlineRecacheBtn.disabled = true;
   els.offlineDownloadBtn.textContent = "Downloading…";
   els.offlineProgressWrap.classList.remove("hidden");
   els.offlineProgressText.classList.remove("hidden");
@@ -677,6 +679,7 @@ async function runDownload(items, labelPrefix) {
   });
 
   els.offlineCheckBtn.disabled = false;
+  els.offlineRecacheBtn.disabled = false;
   if (failed === 0) {
     localStorage.setItem(OFFLINE_DONE_KEY, "1");
     els.offlineBannerText.textContent = "✓ Full dictionary is cached — it now works with no internet connection.";
@@ -688,6 +691,36 @@ async function runDownload(items, labelPrefix) {
     els.offlineDownloadBtn.textContent = "Retry";
     els.offlineBannerText.textContent = `${failed} file(s) failed to download (check your connection). You can retry — already-downloaded parts won't be re-fetched.`;
   }
+}
+
+// Wipes the dictionary cache entirely and redownloads everything from the
+// network, fresh. Unlike the normal "download missing files" flow (which
+// only fetches what's actually absent), this throws away files even if
+// they're already cached — for when the data itself may have changed
+// (e.g. after you ship an updated word_index/shards) or something seems
+// stale/corrupted and a clean slate is wanted. Only touches dict-data-*;
+// never the app-shell cache, so the running app keeps working throughout.
+async function forceRecache() {
+  const ok = window.confirm(
+    "This deletes the entire offline dictionary (~70 MB) and re-downloads it " +
+    "from the network. It can take a while and uses data if you're not on " +
+    "Wi-Fi. Continue?"
+  );
+  if (!ok) return;
+
+  if ("caches" in window) {
+    await caches.delete(SW_CACHE_NAME);
+  }
+  // Drop in-memory copies too, so word_index/synonyms/shards are re-fetched
+  // fresh rather than served from the page's own memory cache.
+  shardCache.clear();
+  wordIndexData = null;
+  synonymsData = null;
+  synonymsLoadingPromise = null;
+  localStorage.removeItem(OFFLINE_DONE_KEY);
+
+  await ensureWordIndex();
+  await runDownload(buildAssetManifest(), "Re-caching");
 }
 
 async function handleCheckOfflineStatus() {
@@ -720,6 +753,8 @@ async function initOfflineBanner() {
   els.offlineBanner.classList.remove("hidden");
   els.offlineCheckBtn.classList.remove("hidden");
   els.offlineCheckBtn.onclick = handleCheckOfflineStatus;
+  els.offlineRecacheBtn.classList.remove("hidden");
+  els.offlineRecacheBtn.onclick = forceRecache;
 
   const count = totalShardCount();
   const showNeedsDownload = () => {
