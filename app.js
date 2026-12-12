@@ -74,7 +74,48 @@ async function ensureWordIndex() {
   // toLowerCase() on every word on every keystroke — this alone accounts
   // for a big chunk of search latency on longer lists.
   wordIndexData.wordsLower = wordIndexData.words.map((w) => w.toLowerCase());
+  // Also precompute an index ordered by lowercase form. idx.words is sorted
+  // by original (mixed-case) spelling, so a query like "non" can't be found
+  // with a binary search directly against it — "Non-U" and "non-addictive"
+  // land far apart under plain codepoint ordering. Sorting the *indices*
+  // by lowercase form once, here, lets every later keystroke find the whole
+  // block of prefix matches with two binary searches instead of a scan of
+  // all 128k words — this is the main fix for typing lag on longer lists.
+  const order = wordIndexData.words.map((_, i) => i);
+  order.sort((a, b) => {
+    const la = wordIndexData.wordsLower[a], lb = wordIndexData.wordsLower[b];
+    return la < lb ? -1 : la > lb ? 1 : 0;
+  });
+  wordIndexData.sortedByLower = order.map((i) => wordIndexData.wordsLower[i]);
+  wordIndexData.sortedOrigIndex = order;
   return wordIndexData;
+}
+
+// First index >= query in the lowercase-sorted array (standard lower_bound).
+function lowerBound(arr, query) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < query) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+// Returns the original-cased words whose lowercase form starts with `prefix`,
+// using two binary searches to find the contiguous range instead of
+// scanning every word. Also reports the true total count (for "+N more").
+function prefixMatches(idx, prefix) {
+  const arr = idx.sortedByLower;
+  const start = lowerBound(arr, prefix);
+  // Upper bound: first entry that doesn't start with prefix, found by
+  // bumping the prefix's last character up by one and lower-bounding that.
+  const upperKey = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+  const end = lowerBound(arr, upperKey);
+  const words = new Array(end - start);
+  for (let i = start; i < end; i++) {
+    words[i - start] = idx.words[idx.sortedOrigIndex[i]];
+  }
+  return words;
 }
 
 async function ensureSynonyms() {
@@ -98,6 +139,77 @@ async function ensureShard(src, letter) {
   const data = await fetchGzipJSON(ASSET_BASE + "shards/" + src + "/" + encodeURIComponent(letter) + ".json.gz");
   shardCache.set(key, data);
   return data;
+}
+
+// ---------- Productive-prefix fallback ----------
+// Dictionaries list common/established "prefix+word" compounds (non-alcoholic,
+// non-binding...) but can't list every one that's grammatically valid —
+// "non-nutritious" is a real, understandable word, it's just not common
+// enough to have earned its own headword in these sources. Rather than a
+// flat "no entry found", if the query is PREFIX+word (hyphenated or not)
+// and both the prefix and the base word *do* have entries, show those two
+// side by side — the same way a person would work out the meaning.
+const PRODUCTIVE_PREFIXES = [
+  "non", "un", "anti", "pre", "re", "over", "under", "self", "semi",
+  "inter", "sub", "super", "mis", "pro", "co", "multi", "out", "pseudo",
+  "ultra", "mini", "micro", "mega", "ex",
+];
+
+async function tryPrefixFallback(word) {
+  const lw = word.toLowerCase().trim();
+  const idx = await ensureWordIndex();
+  for (const prefix of PRODUCTIVE_PREFIXES) {
+    let base = null;
+    if (lw.startsWith(prefix + "-")) base = lw.slice(prefix.length + 1);
+    else if (lw.startsWith(prefix) && lw.length > prefix.length + 2) base = lw.slice(prefix.length);
+    if (!base) continue;
+    const prefixEntries = idx.index[prefix + "-"] || idx.index[prefix];
+    const baseEntries = idx.index[base];
+    if (!prefixEntries || !prefixEntries.length || !baseEntries || !baseEntries.length) continue;
+    const prefixHit = await firstResolvedEntry(prefixEntries);
+    const baseHit = await firstResolvedEntry(baseEntries);
+    if (!prefixHit || !baseHit) continue;
+    return { prefixHit, baseHit, base };
+  }
+  return null;
+}
+
+async function firstResolvedEntry(entries) {
+  for (const e of entries) {
+    const shard = await ensureShard(e.src, e.l);
+    if (Object.prototype.hasOwnProperty.call(shard, e.w)) {
+      return { src: e.src, word: e.w, html: shard[e.w] };
+    }
+  }
+  return null;
+}
+
+function renderPrefixFallback(word, fallback) {
+  els.status.classList.add("hidden");
+  els.entry.innerHTML = "";
+
+  const note = document.createElement("div");
+  note.className = "did-you-mean-title";
+  note.textContent = `"${word}" isn't its own entry in these dictionaries, but here's how it breaks down:`;
+  els.entry.appendChild(note);
+
+  [fallback.prefixHit, fallback.baseHit].forEach((hit) => {
+    const section = document.createElement("section");
+    section.className = "dict-source";
+    const label = document.createElement("div");
+    label.className = "dict-source-label";
+    label.textContent = (SOURCES[hit.src] || hit.src) + " — " + hit.word;
+    const body = document.createElement("div");
+    body.className = "dict-source-body";
+    body.innerHTML = stripStrayAssetTags(hit.html);
+    section.appendChild(label);
+    section.appendChild(body);
+    els.entry.appendChild(section);
+    wireInternalLinks(body, hit.src);
+    hideBrokenImages(body);
+  });
+  els.synonymsBox.classList.add("hidden");
+  window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
 }
 
 // ---------- Lookup ----------
@@ -283,6 +395,11 @@ async function performSearch(raw) {
     if (hits.length) {
       renderEntry(hits[0].word, hits);
     } else {
+      const fallback = await tryPrefixFallback(word);
+      if (fallback) {
+        renderPrefixFallback(word, fallback);
+        return;
+      }
       const idx = await ensureWordIndex();
       const suggestions = fuzzyMatches(word, idx.words, 8);
       if (suggestions.length) {
@@ -354,38 +471,44 @@ async function updateSuggestions(query) {
   // and avoids an expensive comparator-based sort over tens of thousands of
   // elements. containsRank0..3 bucket real compound words (meltdown) ahead
   // of idiom phrases (batten down the hatches) that merely include the term.
-  const startsWith = [];
+  // "Starts with" comes from a binary-search range (see prefixMatches) —
+  // O(log n) instead of scanning all 128k words. "Contains" still needs a
+  // scan since a substring can be anywhere in the word, but for a 1-letter
+  // query that scan is both the slowest (touches nearly every word) and the
+  // least useful (hundreds of near-random matches), so it's skipped there;
+  // "starts with" plus the "+N more" count is what's actually usable while
+  // the first letter is still being typed.
+  const startsWith = prefixMatches(idx, q);
   const containsRank0 = [], containsRank1 = [], containsRank2 = [], containsRank3 = [];
   const words = idx.words, wordsLower = idx.wordsLower;
   const phraseRe = /[\s(){}/]/;
-  for (let i = 0; i < words.length; i++) {
-    const lw = wordsLower[i];
-    if (lw.startsWith(q)) {
-      startsWith.push(words[i]);
-    } else if (lw.includes(q)) {
-      const w = words[i];
-      const isPhrase = phraseRe.test(w);
-      const isSuffix = lw.endsWith(q);
-      if (!isPhrase && isSuffix) containsRank0.push(w);
-      else if (!isPhrase) containsRank1.push(w);
-      else if (isSuffix) containsRank2.push(w);
-      else containsRank3.push(w);
+  let containsTotal = 0;
+  if (q.length >= 2) {
+    for (let i = 0; i < words.length; i++) {
+      const lw = wordsLower[i];
+      if (lw.startsWith(q)) continue; // already in startsWith
+      if (lw.includes(q)) {
+        containsTotal++;
+        const w = words[i];
+        const isPhrase = phraseRe.test(w);
+        const isSuffix = lw.endsWith(q);
+        if (!isPhrase && isSuffix) containsRank0.push(w);
+        else if (!isPhrase) containsRank1.push(w);
+        else if (isSuffix) containsRank2.push(w);
+        else containsRank3.push(w);
+      }
     }
   }
   const contains = containsRank0.concat(containsRank1, containsRank2, containsRank3);
   // Reserve room for both groups: if "starts with" alone is long (e.g.
   // "down" has 20+ matches like downfall, downhill...), don't let it crowd
   // out "contains" words like meltdown, breakdown, showdown.
-  // Cap how many we actually render — with 128k words, a 1-2 letter query
-  // can match tens of thousands of them, and building that many DOM nodes
-  // (even via a fragment) is what causes typing to lag, not the search
-  // itself. Keep "starts with" priority, fill the rest with "contains".
-  // Balance the two groups within the cap: "starts with" gets up to 35 slots,
-  // but never so many that "contains" (meltdown, breakdown, etc.) gets
-  // crowded out entirely — it always keeps at least 15 of the 50 shown.
-  const MAX_SHOWN = 100;
-  const totalFound = startsWith.length + contains.length;
-  const startsWithCap = Math.min(startsWith.length, 50);
+  // Cap how many we actually render. The list is scrollable (styles.css),
+  // so a bigger cap just means more scrolling, not more lag — rendering a
+  // few hundred <li> elements via one fragment is cheap either way.
+  const MAX_SHOWN = 200;
+  const totalFound = startsWith.length + containsTotal;
+  const startsWithCap = Math.min(startsWith.length, 80);
   const startsWithShown = startsWith.slice(0, startsWithCap);
   const containsShown = contains.slice(0, MAX_SHOWN - startsWithShown.length);
   let matches = startsWithShown.concat(containsShown);
@@ -462,11 +585,13 @@ document.addEventListener("click", (ev) => {
 
 // ---------- Full offline download ----------
 
-// Must match sw.js's CACHE_NAME — this lets the page itself inspect what the
-// service worker has actually stored, instead of just trusting a remembered
-// flag (which could be wrong if files failed silently, storage was cleared,
-// or the app was updated since).
-const SW_CACHE_NAME = "dict-v6";
+// Must match sw.js's DATA_CACHE name — this lets the page itself inspect
+// what the service worker has actually stored, instead of just trusting a
+// remembered flag (which could be wrong if files failed silently, storage
+// was cleared, or — previously — a normal app update wiped the shared
+// shell+data cache along with it; the dictionary data now lives in its own
+// cache that app updates never touch, see sw.js).
+const SW_CACHE_NAME = "dict-data-v1";
 
 // word_index.json and synonyms.json.gz are fetched eagerly at startup — on a
 // first-ever visit that can happen before the service worker has finished
@@ -591,20 +716,52 @@ async function handleCheckOfflineStatus() {
   }
 }
 
-function initOfflineBanner() {
+async function initOfflineBanner() {
   els.offlineBanner.classList.remove("hidden");
   els.offlineCheckBtn.classList.remove("hidden");
   els.offlineCheckBtn.onclick = handleCheckOfflineStatus;
 
-  if (isFullyCached()) {
+  const count = totalShardCount();
+  const showNeedsDownload = () => {
+    els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~70 MB) so every word works with no internet connection.`;
+    els.offlineDownloadBtn.classList.remove("hidden");
+    els.offlineDownloadBtn.disabled = false;
+    els.offlineDownloadBtn.textContent = "Make available offline";
+    els.offlineDownloadBtn.onclick = () => runDownload(buildAssetManifest(), "Caching");
+  };
+
+  if (!isFullyCached()) {
+    showNeedsDownload();
+    return;
+  }
+
+  // The flag alone isn't trustworthy: a browser can evict Cache Storage
+  // (low disk space, or - on iOS Safari - unused-site cleanup) without ever
+  // telling the page, so "previously finished downloading" and "still
+  // actually cached right now" can silently drift apart. Verify against the
+  // real cache before showing the "you're fully offline" message.
+  els.offlineBannerText.textContent = "Checking what's already saved for offline use…";
+  const result = await checkCacheStatus();
+  if (!result.supported) {
     els.offlineBannerText.textContent = "✓ Full dictionary was cached for offline use. Tap \u201cCheck offline status\u201d anytime to verify it's still intact.";
     els.offlineDownloadBtn.classList.add("hidden");
     return;
   }
-  const count = totalShardCount();
-  els.offlineBannerText.textContent = `Download the full dictionary (${count} files, ~70 MB) so every word works with no internet connection.`;
-  els.offlineDownloadBtn.classList.remove("hidden");
-  els.offlineDownloadBtn.onclick = () => runDownload(buildAssetManifest(), "Caching");
+  if (result.missing.length === 0) {
+    els.offlineBannerText.textContent = "✓ Full dictionary was cached for offline use. Tap \u201cCheck offline status\u201d anytime to verify it's still intact.";
+    els.offlineDownloadBtn.classList.add("hidden");
+  } else {
+    // Storage drifted since the last successful download - correct the
+    // flag and prompt a (partial, resumable) re-download instead of
+    // quietly leaving the user with gaps they won't notice until they're
+    // offline and a word is missing.
+    localStorage.removeItem(OFFLINE_DONE_KEY);
+    els.offlineBannerText.textContent = `⚠ ${result.missing.length} of ${result.total} offline files are missing (your browser may have cleared some storage). Re-download to fill the gaps.`;
+    els.offlineDownloadBtn.classList.remove("hidden");
+    els.offlineDownloadBtn.disabled = false;
+    els.offlineDownloadBtn.textContent = `Download ${result.missing.length} missing file(s)`;
+    els.offlineDownloadBtn.onclick = () => runDownload(result.missing, "Caching");
+  }
 }
 
 function isFullyCached() {
@@ -631,6 +788,13 @@ function isFullyCached() {
   }
   // Kick off synonyms load in background (non-blocking)
   ensureSynonyms().catch(() => {});
+
+  // Best-effort: ask the browser not to evict this origin's storage under
+  // pressure. Support/behavior varies (notably limited on iOS Safari), but
+  // it costs nothing to ask and helps on browsers that honor it.
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(() => {});
+  }
 
   initOfflineBanner();
 })();
